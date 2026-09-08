@@ -278,6 +278,15 @@
     .audit-item{padding:10px;border:1px solid rgba(37,48,66,.7);border-radius:10px}
     .audit-item .meta{color:var(--muted);font-size:12px;margin-top:4px}
     .sound-toggle{display:flex;align-items:center;gap:8px}
+    #nav a.sem-acesso{opacity:.38;filter:grayscale(1);cursor:not-allowed;pointer-events:auto}
+    #nav a.sem-acesso:hover{background:transparent;border-color:transparent}
+    .perm-table-wrap{overflow:auto;margin-top:10px;border:1px solid var(--line);border-radius:12px}
+    .perm-table{width:100%;border-collapse:collapse;min-width:1250px;font-size:12px}
+    .perm-table th,.perm-table td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:center;vertical-align:middle}
+    .perm-table th{position:sticky;top:0;background:#151923;z-index:1;white-space:nowrap}
+    .perm-table td:first-child,.perm-table th:first-child{text-align:left;min-width:220px;position:sticky;left:0;background:#151923;z-index:2}
+    .perm-user-email{font-weight:800;font-size:13px}.perm-user-name{color:var(--muted);font-size:11px;margin-top:2px}
+    .perm-check{width:18px;height:18px;accent-color:#8b5cf6;cursor:pointer}
     .mobile-hint{display:none}
     @media(max-width:1000px){
       .admin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -998,6 +1007,7 @@
             <div class="admin-panels">
               <div class="admin-panel">
                 <h3>Usuários</h3>
+                <p class="muted tiny">Os logins continuam sendo criados no Firebase Authentication. Aqui você define o que cada usuário pode acessar.</p>
                 <div id="adminListaUsuarios" class="audit-list">
                   <div class="muted">Carregando...</div>
                 </div>
@@ -1009,6 +1019,16 @@
                   <div class="muted">Carregando...</div>
                 </div>
               </div>
+            </div>
+
+            <div class="admin-panel" style="margin-top:14px">
+              <div class="row" style="justify-content:space-between;align-items:center">
+                <div>
+                  <h3 style="margin-bottom:4px">Permissões individuais</h3>
+                  <div class="muted tiny">Marque os módulos liberados para cada login. As alterações ficam salvas no Firebase.</div>
+                </div>
+              </div>
+              <div id="adminPermissoesUsuarios"><div class="muted">Clique em Atualizar para carregar.</div></div>
             </div>
 
             <div class="admin-panel" style="margin-top:14px">
@@ -1234,19 +1254,27 @@ function parseLines(text){
   function aplicarPermissoes(permissoes){
     const liberadas = new Set(permissoes || []);
 
-    $$("[data-permissao]").forEach(item => {
-      item.classList.toggle("hidden", !liberadas.has(item.dataset.permissao));
+    $$("#nav [data-permissao]").forEach(item => {
+      const permitido = liberadas.has(item.dataset.permissao);
+      item.classList.remove("hidden");
+      item.classList.toggle("sem-acesso", !permitido);
+      item.setAttribute("aria-disabled", permitido ? "false" : "true");
+      item.title = permitido ? "" : "Sem permissão para este módulo";
     });
 
     const viewAtual = (location.hash || "#inicio").replace("#","");
     const linkAtual = $(`#nav a[data-view="${viewAtual}"]`);
 
-    if(!linkAtual || linkAtual.classList.contains("hidden")){
-      const primeiroLink = $("#nav a[data-view]:not(.hidden)");
-      if(primeiroLink){
-        goto(primeiroLink.dataset.view);
-      }
+    if(linkAtual && linkAtual.classList.contains("sem-acesso")){
+      goto("inicio");
     }
+  }
+
+  function usuarioPodeAcessarView(view){
+    if(!perfilUsuarioAtual) return false;
+    const link = $(`#nav a[data-view="${view}"]`);
+    if(!link) return view === "inicio";
+    return !link.classList.contains("sem-acesso");
   }
 
   async function carregarPerfilFirebase(user){
@@ -1386,11 +1414,19 @@ function parseLines(text){
 
   // ---------- Navigation ----------
   function goto(view){
+    if(usuarioFirebaseAtual && !usuarioPodeAcessarView(view)){
+      toast("Seu usuário não tem permissão para acessar este módulo.",false);
+      view = "inicio";
+    }
     location.hash = "#"+view;
     setView(view);
   }
 
   function setView(view){
+    if(usuarioFirebaseAtual && !usuarioPodeAcessarView(view)){
+      view = "inicio";
+      if(location.hash !== "#inicio") history.replaceState(null,"","#inicio");
+    }
     $$("#nav a").forEach(a => a.classList.toggle("active", a.dataset.view===view));
     $$("[data-section]").forEach(s => s.classList.toggle("hidden", s.dataset.section !== view));
   }
@@ -2495,6 +2531,61 @@ function atualizarPainelUltimaLeitura(tipo,dados={}){
 }
 
 // ---------- Administração ----------
+const adminModulosPermissao = [
+  ["inicio","Início"],
+  ["transferencia","Transferência"],
+  ["zeramento","Zeramento"],
+  ["separacao","Req. Separação"],
+  ["requisicao_conferencia","Req. Conferência"],
+  ["conferencia_pedidos","Conf. Pedidos"],
+  ["entrada_saida","Entrada x Saída"],
+  ["conferencia","Conf. Expedição"],
+  ["conf_estoque","Locais Estoque"],
+  ["produtos","Produtos"],
+  ["admin","Admin"]
+];
+
+function renderizarPermissoesUsuarios(usuarios){
+  const box = $("#adminPermissoesUsuarios");
+  if(!box) return;
+  if(!usuarios.length){ box.innerHTML = '<div class="muted">Nenhum usuário encontrado.</div>'; return; }
+
+  const linhas = usuarios.map(usuario=>{
+    const perfilNome = String(usuario.perfil||"consulta").toLowerCase();
+    const atuais = Array.isArray(usuario.permissoes) && usuario.permissoes.length
+      ? usuario.permissoes
+      : (permissoesPadraoPorPerfil[perfilNome] || permissoesPadraoPorPerfil.consulta);
+    const set = new Set(atuais);
+    const checks = adminModulosPermissao.map(([chave])=>
+      `<td><input class="perm-check" type="checkbox" data-uid="${escapeHtml(usuario.id)}" data-perm="${chave}" ${set.has(chave)?"checked":""}></td>`
+    ).join("");
+    return `<tr><td><div class="perm-user-email">${escapeHtml(usuario.email||usuario.id)}</div><div class="perm-user-name">${escapeHtml(usuario.nome||"")}</div></td>${checks}<td><button class="btn primary tiny-btn" onclick="salvarPermissoesUsuario('${escapeHtml(usuario.id)}')">Salvar</button></td></tr>`;
+  }).join("");
+
+  box.innerHTML = `<div class="perm-table-wrap"><table class="perm-table"><thead><tr><th>Usuário</th>${adminModulosPermissao.map(([,nome])=>`<th>${nome}</th>`).join("")}<th>Ação</th></tr></thead><tbody>${linhas}</tbody></table></div>`;
+}
+
+async function salvarPermissoesUsuario(uid){
+  if(!perfilUsuarioAtual || perfilUsuarioAtual.perfil !== "administrador"){
+    toast("Somente o administrador pode alterar permissões.",false);
+    return;
+  }
+  const permissoes = [...document.querySelectorAll(`.perm-check[data-uid="${CSS.escape(uid)}"]:checked`)].map(el=>el.dataset.perm);
+  if(!permissoes.includes("inicio")) permissoes.unshift("inicio");
+  try{
+    await window.firebaseSalvarPermissoesUsuario(uid,permissoes);
+    toast("Permissões salvas no Firebase.");
+    if(usuarioFirebaseAtual && usuarioFirebaseAtual.uid === uid){
+      perfilUsuarioAtual.permissoes = permissoes;
+      aplicarPermissoes(permissoes);
+    }
+  }catch(error){
+    console.error(error);
+    toast("Não foi possível salvar as permissões.",false);
+  }
+}
+window.salvarPermissoesUsuario = salvarPermissoesUsuario;
+
 async function carregarAdmin(){
   if(!window.firebaseCarregarAdmin) return;
 
@@ -2525,6 +2616,8 @@ async function carregarAdmin(){
           <div class="meta">Perfil: ${escapeHtml(usuario.perfil||"consulta")} • ${usuario.ativo===true?"Ativo":"Inativo"}</div>
         </div>`).join("")
       : `<div class="muted">Nenhum usuário encontrado.</div>`;
+
+    renderizarPermissoesUsuarios(dados.usuarios);
 
     ajustes.sort((a,b)=>String(b.registradoEm||"").localeCompare(String(a.registradoEm||"")));
 
@@ -5014,6 +5107,22 @@ montarCalendario();
 
 
 
+
+  window.firebaseSalvarPermissoesUsuario = async (uid,permissoes) => {
+    if(!auth.currentUser) throw new Error("Usuário não autenticado.");
+    const adminRef = doc(db,"usuarios",auth.currentUser.uid);
+    const adminSnap = await getDoc(adminRef);
+    if(!adminSnap.exists() || String(adminSnap.data().perfil||"").toLowerCase() !== "administrador"){
+      throw new Error("Somente administrador pode alterar permissões.");
+    }
+    const referencia = doc(db,"usuarios",uid);
+    await setDoc(referencia,{
+      permissoes:Array.from(new Set(permissoes||[])),
+      atualizadoEm:serverTimestamp(),
+      atualizadoPor:auth.currentUser.uid,
+      atualizadoPorEmail:auth.currentUser.email||null
+    },{merge:true});
+  };
 
   window.firebaseCarregarAdmin = async () => {
     const [usuariosSnapshot,pedidosSnapshot] = await Promise.all([
