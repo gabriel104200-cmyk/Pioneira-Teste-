@@ -440,7 +440,7 @@
     <div class="topbar">
       <div class="brand">
         <div style="font-size:18px;font-weight:900">Sistema Pioneira</div>
-        <span class="pill" id="ver">v4.8</span>
+        <span class="pill" id="ver">v4.9</span>
       </div>
       <div class="row">
         <span class="tag" id="userTag">Deslogado</span>
@@ -548,7 +548,7 @@
               <p class="muted tiny login-footer">Você receberá um e-mail do Firebase para redefinir sua senha.</p>
             </div>
 
-            <div class="muted tiny login-footer">Versão 4.8 • Pioneira Indústria Têxtil</div>
+            <div class="muted tiny login-footer">Versão 4.9 • Pioneira Indústria Têxtil</div>
           </div>
         </div>
 
@@ -1308,6 +1308,7 @@ function parseLines(text){
     }
 
     perfilUsuarioAtual = perfil;
+    await carregarConversoesTxtCompartilhadas(true);
     document.body.classList.remove("logged-out");
 
     const nomeExibicao = perfil.nome || usuarioFirebaseAtual.email || "Usuário";
@@ -1511,60 +1512,123 @@ function limparTabela(kind){
 
 }
   
-  // ===== Zeramento: aprende aos poucos (pergunta só o que não conhece) =====
- function zeroMapToken(token){
-  const t0 = (token ?? "").toString().trim();
-  if (!t0) return "";
-
-  const map = LSJ("zero_map") || {};
-  const key = t0.toLowerCase();
-
-  // 1) Se já tem no mapa, usa
-  if (map[key]) return map[key];
-
-  // 2) Aliases automáticos (corrige ROS -> ROSA etc.)
-  const aliases = {
-    "ros": "ROSA",
-    "rosa": "ROSA",
-    "fume": "FUME",   // se o ERP aceitar FUMÊ, troque aqui
-    "lar": "LAR",
-    "pre": "PRE",
+  // ===== Conversões TXT compartilhadas (Firebase + cache local) =====
+  const conversoesTxtPadrao = {
+    masculino:"M", feminino:"F", preto:"PRE", branco:"BRA", amarelo:"AMA",
+    azul:"AZU", verde:"VER", vermelho:"VERM", rosa:"ROS", cinza:"CIN", laranja:"LAR"
   };
-  if (aliases[key]){
-    map[key] = aliases[key];
-    LSJ("zero_map", map);
-    return map[key];
+  let conversoesTxtCentralCache = {...conversoesTxtPadrao};
+  let conversoesTxtCarregado = false;
+
+  function chaveConversaoTxt(token){
+    return String(token ?? "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
   }
 
-  // 3) Números (ex: 304, 296) passam direto
-  if (/^[0-9]+$/.test(t0)){
-    map[key] = t0;
-    LSJ("zero_map", map);
-    return t0;
+  function normalizarMapaConversoes(mapa){
+    const saida = {};
+    for(const [k,v] of Object.entries(mapa || {})){
+      const key = chaveConversaoTxt(k);
+      const val = String(v ?? "").trim();
+      if(key && val) saida[key] = val;
+    }
+    return saida;
   }
 
-  // 4) Só aceita automático se for tamanho/código curto conhecido
-  const knownShort = /^(P|M|G|GG|XG|XGG|XXG|PP|PM|46|48|50|52|54|56|58|60|41|42|43|44|45|PRE|AMO|MASC|FEM)$/i;
-  if (knownShort.test(t0)){
-    map[key] = t0.toUpperCase();
-    LSJ("zero_map", map);
-    return map[key];
+  async function carregarConversoesTxtCompartilhadas(forcar=false){
+    if(conversoesTxtCarregado && !forcar) return conversoesTxtCentralCache;
+
+    const local = normalizarMapaConversoes(LSJ("zero_map") || {});
+    let remoto = {};
+
+    try{
+      if(window.firebaseCarregarConversoesTxt){
+        remoto = normalizarMapaConversoes(await window.firebaseCarregarConversoesTxt());
+      }
+    }catch(e){
+      console.warn("Não foi possível carregar conversões do Firebase:", e);
+    }
+
+    conversoesTxtCentralCache = {
+      ...normalizarMapaConversoes(conversoesTxtPadrao),
+      ...local,
+      ...remoto
+    };
+    LSJ("zero_map", conversoesTxtCentralCache);
+    conversoesTxtCarregado = true;
+
+    // Migra automaticamente as conversões antigas deste PC para o Firebase quando o usuário é administrador.
+    if(perfilUsuarioAtual?.perfil === "administrador" && Object.keys(local).length && window.firebaseMesclarConversoesTxt){
+      const faltantes = {};
+      for(const [k,v] of Object.entries(local)){ if(!remoto[k]) faltantes[k]=v; }
+      if(Object.keys(faltantes).length){
+        try{
+          await window.firebaseMesclarConversoesTxt(faltantes);
+          conversoesTxtCentralCache = {...conversoesTxtCentralCache, ...faltantes};
+        }catch(e){
+          console.warn("Não foi possível migrar conversões locais para o Firebase:", e);
+        }
+      }
+    }
+
+    return conversoesTxtCentralCache;
   }
 
-  // 5) Se for texto "grande" (ex: PARANA, XINGU, PANAMA) OBRIGA cadastrar
-  // (para você digitar 304 / 296 / etc.)
-  let resp = "";
-  while(!resp){
-    resp = (prompt(`ZERAMENTO: Como "${t0}" deve sair no TXT? (ex: 304 / 296 / 5279 / etc.)`) || "").trim();
-    if(!resp) alert(`Você precisa cadastrar "${t0}" para o TXT sair correto.`);
+  async function salvarConversaoTxtCentral(token, valor){
+    const key = chaveConversaoTxt(token);
+    const saida = String(valor ?? "").trim();
+    if(!key || !saida) return saida;
+
+    conversoesTxtCentralCache[key] = saida;
+    const local = normalizarMapaConversoes(LSJ("zero_map") || {});
+    local[key] = saida;
+    LSJ("zero_map", local);
+
+    if(window.firebaseSalvarConversaoTxt){
+      try{
+        await window.firebaseSalvarConversaoTxt(key, saida);
+      }catch(e){
+        console.error("Erro ao salvar conversão no Firebase:", e);
+        toast(`A conversão ${token} → ${saida} ficou salva neste PC, mas não foi possível gravá-la no Firebase.`, false);
+      }
+    }
+    return saida;
   }
 
-  map[key] = resp;
-  LSJ("zero_map", map);
-  return resp;
-}
+  // Usado nos módulos que só precisam consultar uma conversão já cadastrada.
+  function converterGradeTxt(valor){
+    const original = String(valor ?? "").trim();
+    if(!original) return "";
+    const key = chaveConversaoTxt(original);
+    const local = normalizarMapaConversoes(LSJ("zero_map") || {});
+    return conversoesTxtCentralCache[key] || local[key] || original.toUpperCase();
+  }
+
+  // Zeramento/Transferência: se não conhecer, pergunta e grava no Firebase.
+  async function zeroMapToken(token){
+    const t0 = String(token ?? "").trim();
+    if(!t0) return "";
+    await carregarConversoesTxtCompartilhadas();
+    const key = chaveConversaoTxt(t0);
+
+    if(conversoesTxtCentralCache[key]) return conversoesTxtCentralCache[key];
+
+    const aliases = {ros:"ROSA", rosa:"ROSA", fume:"FUME", lar:"LAR", pre:"PRE"};
+    if(aliases[key]) return await salvarConversaoTxtCentral(t0, aliases[key]);
+
+    if(/^[0-9]+$/.test(t0)) return await salvarConversaoTxtCentral(t0, t0);
+
+    const knownShort = /^(P|M|G|GG|XG|XGG|XXG|PP|PM|46|48|50|52|54|56|58|60|41|42|43|44|45|PRE|AMO|MASC|FEM)$/i;
+    if(knownShort.test(t0)) return await salvarConversaoTxtCentral(t0, t0.toUpperCase());
+
+    let resp = "";
+    while(!resp){
+      resp = (prompt(`ZERAMENTO: Como "${t0}" deve sair no TXT? (ex: VEM / 304 / 296 / etc.)`) || "").trim();
+      if(!resp) alert(`Você precisa cadastrar "${t0}" para o TXT sair correto.`);
+    }
+    return await salvarConversaoTxtCentral(t0, resp);
+  }
   
-function baixarTxt(kind){
+async function baixarTxt(kind){
   const rows = LSJ("tab_"+kind) || [];
   if(!rows.length){ toast("Nada para baixar.", false); return false; }
 
@@ -1767,9 +1831,9 @@ if(kind === "req" || kind === "reqConf"){
       const tipo = diverg > 0 ? "E" : "S";
       const qtd = Math.abs(diverg);
 
-      const g1 = zeroMapToken(g1raw);
-      const g2 = zeroMapToken(g2raw);
-      const g3 = zeroMapToken(g3raw);
+      const g1 = await zeroMapToken(g1raw);
+      const g2 = await zeroMapToken(g2raw);
+      const g3 = await zeroMapToken(g3raw);
 
       if (g2 && !g1) { toast(`Erro: ${codigo} tem Grade 2 mas Grade 1 vazia.`, false); return; }
       if (g3 && !g2) { toast(`Erro: ${codigo} tem Grade 3 mas Grade 2 vazia.`, false); return; }
@@ -1829,9 +1893,9 @@ if(kind === "req" || kind === "reqConf"){
       const codigo = (r[0] || "").trim();
 
       // layout: 0 codigo | 1 desc | 2 cor | 3 tamanho | 4 g3(vazio) | 5 qtd1 | 6 qtd2 | 7 diverg | 8 local1 | 9 local2
-      const g1 = zeroMapToken(r[2]); // cor (ex: Preto -> PRE)
-      const g2 = zeroMapToken(r[3]); // tamanho (ex: XGG)
-      const g3 = zeroMapToken(r[4]); // normalmente vazio
+      const g1 = await zeroMapToken(r[2]); // cor (ex: Preto -> PRE)
+      const g2 = await zeroMapToken(r[3]); // tamanho (ex: XGG)
+      const g3 = await zeroMapToken(r[4]); // normalmente vazio
 
       const diverg = toNumberBR(r[7]); // -2 / +1
       if (!codigo || diverg === 0) continue;
@@ -3643,8 +3707,7 @@ function baixarArquivoTxtReqConf(nome,linhas){
 let reqConfItensMap = new Map();
 let reqConfHistorico = [];
 let reqConfLeituraEmAndamento = false;let reqConfTimerLeitura=null;
-const conversoesTxt = {masculino:"M",feminino:"F",preto:"PRE",branco:"BRA",amarelo:"AMA",azul:"AZU",verde:"VER",vermelho:"VERM",rosa:"ROS",cinza:"CIN",laranja:"LAR"};
-function converterGradeTxt(valor){const original=String(valor??"").trim();if(!original)return "";const chave=original.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");return conversoesTxt[chave]||original.toUpperCase();}
+// Conversões da Requisição Conferência usam a mesma base compartilhada do Zeramento/Transferência.
 function focarLeitorReqConf(){const campo=$("#reqConfBarcode");if(campo&&!campo.disabled)setTimeout(()=>campo.focus(),40);}
 function atualizarResumoReqConf(ultimo=0){const itens=Array.from(reqConfItensMap.values());const total=itens.reduce((s,i)=>s+Number(i.quantidade||0),0);$("#reqConfItens").textContent=itens.length;$("#reqConfTotal").textContent=total;$("#reqConfUltimo").textContent=ultimo;renderizarReqConf();}
 function renderizarReqConf(){const itens=Array.from(reqConfItensMap.values());if(!itens.length){$("#tbReqConf").innerHTML='<div class="muted" style="margin-top:14px">Nenhum produto bipado.</div>';return;}let html='<table><thead><tr><th>Código</th><th>Produto</th><th>Grade 1</th><th>Grade 2</th><th>Grade 3</th><th>Quantidade</th><th>Ações</th></tr></thead><tbody>';for(const item of itens){html+=`<tr><td>${escapeHtml(item.codigo)}</td><td>${escapeHtml(item.produto)}</td><td>${escapeHtml(item.grade1)}</td><td>${escapeHtml(item.grade2)}</td><td>${escapeHtml(item.grade3)}</td><td><strong>${item.quantidade}</strong></td><td><div class="qty-controls"><button class="btn" onclick="ajustarQtdReqConf('${item.produtoId}',-1)">−1</button><button class="btn" onclick="ajustarQtdReqConf('${item.produtoId}',1)">+1</button><button class="btn warn" onclick="removerItemReqConf('${item.produtoId}')">Excluir</button></div></td></tr>`;}html+='</tbody></table>';$("#tbReqConf").innerHTML=html;}
@@ -3687,6 +3750,8 @@ async function gerarTxtReqConfBipagem(){
     focarLeitorReqConf();
     return;
   }
+
+  await carregarConversoesTxtCompartilhadas(true);
 
   const hoje=new Date();
   const dd=String(hoje.getDate()).padStart(2,"0");
@@ -4755,7 +4820,9 @@ montarCalendario();
 
   window.firebaseListarProdutos = async () => {
     const snapshot = await getDocs(collection(db,"produtos"));
-    return snapshot.docs.map(d=>({id:d.id,...d.data()}));
+    return snapshot.docs
+      .filter(d => d.id !== CONVERSOES_TXT_DOC_ID && d.data()?.oculto !== true)
+      .map(d=>({id:d.id,...d.data()}));
   };
 
   window.firebaseSalvarProduto = async (produto) => {
@@ -4869,6 +4936,45 @@ montarCalendario();
     }
 
     await batch.commit();
+  };
+
+  const CONVERSOES_TXT_DOC_ID = "__CONFIG_CONVERSOES_TXT__";
+
+  window.firebaseCarregarConversoesTxt = async () => {
+    const referencia = doc(db,"produtos",CONVERSOES_TXT_DOC_ID);
+    const snapshot = await getDoc(referencia);
+    if(!snapshot.exists()) return {};
+    return snapshot.data().mapa || {};
+  };
+
+  window.firebaseSalvarConversaoTxt = async (chave,valor) => {
+    const referencia = doc(db,"produtos",CONVERSOES_TXT_DOC_ID);
+    const snapshot = await getDoc(referencia);
+    const mapa = snapshot.exists() && snapshot.data().mapa ? {...snapshot.data().mapa} : {};
+    mapa[String(chave)] = String(valor);
+    await setDoc(referencia,{
+      tipoDocumento:"configuracao_conversoes_txt",
+      oculto:true,
+      mapa,
+      atualizadoEm:serverTimestamp(),
+      atualizadoPor:auth.currentUser ? auth.currentUser.uid : null
+    },{merge:true});
+    return mapa;
+  };
+
+  window.firebaseMesclarConversoesTxt = async (novas) => {
+    const referencia = doc(db,"produtos",CONVERSOES_TXT_DOC_ID);
+    const snapshot = await getDoc(referencia);
+    const atual = snapshot.exists() && snapshot.data().mapa ? {...snapshot.data().mapa} : {};
+    const mapa = {...atual,...(novas||{})};
+    await setDoc(referencia,{
+      tipoDocumento:"configuracao_conversoes_txt",
+      oculto:true,
+      mapa,
+      atualizadoEm:serverTimestamp(),
+      atualizadoPor:auth.currentUser ? auth.currentUser.uid : null
+    },{merge:true});
+    return mapa;
   };
 
   window.firebaseBuscarProdutoPorId = async (produtoId) => {
