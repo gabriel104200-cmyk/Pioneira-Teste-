@@ -449,7 +449,7 @@
     <div class="topbar">
       <div class="brand">
         <div style="font-size:18px;font-weight:900">Sistema Pioneira</div>
-        <span class="pill" id="ver">v4.9</span>
+        <span class="pill" id="ver">v5.1</span>
       </div>
       <div class="row">
         <span class="tag" id="userTag">Deslogado</span>
@@ -557,7 +557,7 @@
               <p class="muted tiny login-footer">Você receberá um e-mail do Firebase para redefinir sua senha.</p>
             </div>
 
-            <div class="muted tiny login-footer">Versão 4.9 • Pioneira Indústria Têxtil</div>
+            <div class="muted tiny login-footer">Versão 5.1 • Pioneira Indústria Têxtil</div>
           </div>
         </div>
 
@@ -1549,11 +1549,22 @@ function limparTabela(kind){
 }
   
   // ===== Conversões TXT compartilhadas (Firebase + cache local) =====
+  // O Firebase é a fonte compartilhada. O cache local serve apenas como apoio.
+  // Conversões estruturais abaixo são obrigatórias e nunca podem ser sobrescritas.
   const conversoesTxtPadrao = {
     masculino:"M", feminino:"F", preto:"PRE", branco:"BRA", amarelo:"AMA",
     azul:"AZU", verde:"VER", vermelho:"VERM", rosa:"ROS", cinza:"CIN", laranja:"LAR"
   };
-  let conversoesTxtCentralCache = {...conversoesTxtPadrao};
+
+  const conversoesTxtObrigatorias = {
+    masculino:"M", masc:"M", m:"M",
+    feminino:"F", fem:"F", f:"F"
+  };
+
+  let conversoesTxtCentralCache = {
+    ...conversoesTxtPadrao,
+    ...conversoesTxtObrigatorias
+  };
   let conversoesTxtCarregado = false;
 
   function chaveConversaoTxt(token){
@@ -1570,6 +1581,13 @@ function limparTabela(kind){
     return saida;
   }
 
+  function aplicarConversoesObrigatorias(mapa){
+    return {
+      ...normalizarMapaConversoes(mapa || {}),
+      ...normalizarMapaConversoes(conversoesTxtObrigatorias)
+    };
+  }
+
   async function carregarConversoesTxtCompartilhadas(forcar=false){
     if(conversoesTxtCarregado && !forcar) return conversoesTxtCentralCache;
 
@@ -1584,24 +1602,41 @@ function limparTabela(kind){
       console.warn("Não foi possível carregar conversões do Firebase:", e);
     }
 
-    conversoesTxtCentralCache = {
+    // Prioridade: padrão < cache local < Firebase < regras obrigatórias.
+    // Assim, quando existir valor no Firebase, todos os PCs usam o mesmo valor.
+    conversoesTxtCentralCache = aplicarConversoesObrigatorias({
       ...normalizarMapaConversoes(conversoesTxtPadrao),
       ...local,
       ...remoto
-    };
+    });
+
+    // Corrige também qualquer valor antigo incorreto que tenha ficado salvo neste navegador.
     LSJ("zero_map", conversoesTxtCentralCache);
     conversoesTxtCarregado = true;
 
-    // Migra automaticamente as conversões antigas deste PC para o Firebase quando o usuário é administrador.
-    if(perfilUsuarioAtual?.perfil === "administrador" && Object.keys(local).length && window.firebaseMesclarConversoesTxt){
+    // Administrador migra conversões locais ainda não existentes no Firebase,
+    // mas nunca envia aliases estruturais incorretos como FEM -> FEM ou MASC -> MASC.
+    if(perfilUsuarioAtual?.perfil === "administrador" && window.firebaseMesclarConversoesTxt){
       const faltantes = {};
-      for(const [k,v] of Object.entries(local)){ if(!remoto[k]) faltantes[k]=v; }
-      if(Object.keys(faltantes).length){
+      for(const [k,v] of Object.entries(local)){
+        if(conversoesTxtObrigatorias[k]) continue;
+        if(!remoto[k]) faltantes[k] = v;
+      }
+
+      // Garante no Firebase as conversões estruturais corretas para todos os computadores.
+      const correcoesObrigatorias = normalizarMapaConversoes(conversoesTxtObrigatorias);
+      const paraFirebase = {...faltantes, ...correcoesObrigatorias};
+
+      if(Object.keys(paraFirebase).length){
         try{
-          await window.firebaseMesclarConversoesTxt(faltantes);
-          conversoesTxtCentralCache = {...conversoesTxtCentralCache, ...faltantes};
+          await window.firebaseMesclarConversoesTxt(paraFirebase);
+          conversoesTxtCentralCache = aplicarConversoesObrigatorias({
+            ...conversoesTxtCentralCache,
+            ...paraFirebase
+          });
+          LSJ("zero_map", conversoesTxtCentralCache);
         }catch(e){
-          console.warn("Não foi possível migrar conversões locais para o Firebase:", e);
+          console.warn("Não foi possível sincronizar conversões com o Firebase:", e);
         }
       }
     }
@@ -1611,13 +1646,21 @@ function limparTabela(kind){
 
   async function salvarConversaoTxtCentral(token, valor){
     const key = chaveConversaoTxt(token);
-    const saida = String(valor ?? "").trim();
+    let saida = String(valor ?? "").trim();
     if(!key || !saida) return saida;
 
+    // Conversões estruturais são fixas para evitar TXT diferente entre computadores.
+    if(conversoesTxtObrigatorias[key]){
+      saida = conversoesTxtObrigatorias[key];
+    }
+
     conversoesTxtCentralCache[key] = saida;
+    conversoesTxtCentralCache = aplicarConversoesObrigatorias(conversoesTxtCentralCache);
+
     const local = normalizarMapaConversoes(LSJ("zero_map") || {});
     local[key] = saida;
-    LSJ("zero_map", local);
+    const localCorrigido = aplicarConversoesObrigatorias(local);
+    LSJ("zero_map", localCorrigido);
 
     if(window.firebaseSalvarConversaoTxt){
       try{
@@ -1635,8 +1678,11 @@ function limparTabela(kind){
     const original = String(valor ?? "").trim();
     if(!original) return "";
     const key = chaveConversaoTxt(original);
-    const local = normalizarMapaConversoes(LSJ("zero_map") || {});
-    return conversoesTxtCentralCache[key] || local[key] || original.toUpperCase();
+
+    // Primeiro aplica as conversões que fazem parte da estrutura do ERP/TXT.
+    if(conversoesTxtObrigatorias[key]) return conversoesTxtObrigatorias[key];
+
+    return conversoesTxtCentralCache[key] || original.toUpperCase();
   }
 
   // Zeramento/Transferência: se não conhecer, pergunta e grava no Firebase.
@@ -1646,6 +1692,9 @@ function limparTabela(kind){
     await carregarConversoesTxtCompartilhadas();
     const key = chaveConversaoTxt(t0);
 
+    // Nunca pergunta nem aprende valores errados para Masculino/Feminino.
+    if(conversoesTxtObrigatorias[key]) return conversoesTxtObrigatorias[key];
+
     if(conversoesTxtCentralCache[key]) return conversoesTxtCentralCache[key];
 
     const aliases = {ros:"ROSA", rosa:"ROSA", fume:"FUME", lar:"LAR", pre:"PRE"};
@@ -1653,7 +1702,7 @@ function limparTabela(kind){
 
     if(/^[0-9]+$/.test(t0)) return await salvarConversaoTxtCentral(t0, t0);
 
-    const knownShort = /^(P|M|G|GG|XG|XGG|XXG|PP|PM|46|48|50|52|54|56|58|60|41|42|43|44|45|PRE|AMO|MASC|FEM)$/i;
+    const knownShort = /^(P|G|GG|XG|XGG|XXG|PP|PM|46|48|50|52|54|56|58|60|41|42|43|44|45|PRE|AMO)$/i;
     if(knownShort.test(t0)) return await salvarConversaoTxtCentral(t0, t0.toUpperCase());
 
     let resp = "";
@@ -1663,7 +1712,7 @@ function limparTabela(kind){
     }
     return await salvarConversaoTxtCentral(t0, resp);
   }
-  
+
 async function baixarTxt(kind){
   const rows = LSJ("tab_"+kind) || [];
   if(!rows.length){ toast("Nada para baixar.", false); return false; }
