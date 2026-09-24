@@ -3806,7 +3806,7 @@ async function finalizarRequisicaoSeparacao(){
 
   try{
     // Primeiro gera o TXT e solicita os locais normalmente.
-    const txtGerado = baixarTxt("req");
+    const txtGerado = await baixarTxt("req");
 
     if(txtGerado !== true){
       return;
