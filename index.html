@@ -2871,28 +2871,30 @@ function cpFocarLeitor(){
   }
 }
 
-async function cpCarregarProdutos(){
-  if(cpProdutosCache) return cpProdutosCache;
+async function cpCarregarProdutos(forcar=false){
   if(!window.firebaseListarProdutos) return [];
-
-  cpProdutosCache = await window.firebaseListarProdutos();
+  // A conferência consulta novamente o cadastro para não depender da lista
+  // antiga que ficou armazenada na memória deste computador.
+  if(forcar || !cpProdutosCache){
+    cpProdutosCache = await window.firebaseListarProdutos();
+  }
   return cpProdutosCache;
 }
 
 function cpLocalizarProdutoPedido(item, produtos){
   const codigo = cpNorm(item.codigo);
-  const g1 = cpNorm(item.grade1);
-  const g2 = cpNorm(item.grade2);
-  const g3 = cpNorm(item.grade3);
+  const normalizarGrade = valor => cpNorm(converterGradeTxt(valor));
+  const g1 = normalizarGrade(item.grade1);
+  const g2 = normalizarGrade(item.grade2);
+  const g3 = normalizarGrade(item.grade3);
 
-  return produtos.find(produto=>{
-    return cpNorm(produto.codigo) === codigo
-      && cpNorm(converterGradeTxt(produto.grade1)) === g1
-      && cpNorm(converterGradeTxt(produto.grade2)) === g2
-      && cpNorm(converterGradeTxt(produto.grade3)) === g3;
-  }) || produtos.find(produto=>
+  // Compara as grades do pedido e do cadastro usando a mesma conversão TXT.
+  // Não usa uma busca parcial por código/grade, que poderia escolher outra variante.
+  return produtos.find(produto=>
     cpNorm(produto.codigo) === codigo
-    && cpNorm(produto.grade3) === g3
+    && normalizarGrade(produto.grade1) === g1
+    && normalizarGrade(produto.grade2) === g2
+    && normalizarGrade(produto.grade3) === g3
   ) || null;
 }
 
@@ -2956,7 +2958,11 @@ async function abrirPedidoConferencia(id){
   cpHistorico = [];
 
   try{
-    const produtos = await cpCarregarProdutos();
+    // Atualiza primeiro as conversões compartilhadas e depois o cadastro de produtos.
+    // Assim, outro computador pode cadastrar produtos/conversões sem exigir que
+    // este computador seja reiniciado ou que o usuário saia e entre novamente.
+    await carregarConversoesTxtCompartilhadas(true);
+    const produtos = await cpCarregarProdutos(true);
     const itensOriginais = Array.isArray(pedido.itens) ? pedido.itens : [];
 
     for(const item of itensOriginais){
@@ -4816,7 +4822,8 @@ montarCalendario();
     updateDoc,
     arrayUnion,
     deleteDoc,
-    setDoc
+    setDoc,
+    runTransaction
   } from "https://www.gstatic.com/firebasejs/12.16.0/firebase-firestore.js";
 
   const firebaseConfig = {
@@ -5091,31 +5098,37 @@ montarCalendario();
 
   window.firebaseSalvarConversaoTxt = async (chave,valor) => {
     const referencia = doc(db,"produtos",CONVERSOES_TXT_DOC_ID);
-    const snapshot = await getDoc(referencia);
-    const mapa = snapshot.exists() && snapshot.data().mapa ? {...snapshot.data().mapa} : {};
-    mapa[String(chave)] = String(valor);
-    await setDoc(referencia,{
-      tipoDocumento:"configuracao_conversoes_txt",
-      oculto:true,
-      mapa,
-      atualizadoEm:serverTimestamp(),
-      atualizadoPor:auth.currentUser ? auth.currentUser.uid : null
-    },{merge:true});
+    const mapa = await runTransaction(db,async transacao=>{
+      const snapshot = await transacao.get(referencia);
+      const atual = snapshot.exists() && snapshot.data().mapa ? {...snapshot.data().mapa} : {};
+      atual[String(chave)] = String(valor);
+      transacao.set(referencia,{
+        tipoDocumento:"configuracao_conversoes_txt",
+        oculto:true,
+        mapa:atual,
+        atualizadoEm:serverTimestamp(),
+        atualizadoPor:auth.currentUser ? auth.currentUser.uid : null
+      },{merge:true});
+      return atual;
+    });
     return mapa;
   };
 
   window.firebaseMesclarConversoesTxt = async (novas) => {
     const referencia = doc(db,"produtos",CONVERSOES_TXT_DOC_ID);
-    const snapshot = await getDoc(referencia);
-    const atual = snapshot.exists() && snapshot.data().mapa ? {...snapshot.data().mapa} : {};
-    const mapa = {...atual,...(novas||{})};
-    await setDoc(referencia,{
-      tipoDocumento:"configuracao_conversoes_txt",
-      oculto:true,
-      mapa,
-      atualizadoEm:serverTimestamp(),
-      atualizadoPor:auth.currentUser ? auth.currentUser.uid : null
-    },{merge:true});
+    const mapa = await runTransaction(db,async transacao=>{
+      const snapshot = await transacao.get(referencia);
+      const atual = snapshot.exists() && snapshot.data().mapa ? {...snapshot.data().mapa} : {};
+      const combinado = {...atual,...(novas||{})};
+      transacao.set(referencia,{
+        tipoDocumento:"configuracao_conversoes_txt",
+        oculto:true,
+        mapa:combinado,
+        atualizadoEm:serverTimestamp(),
+        atualizadoPor:auth.currentUser ? auth.currentUser.uid : null
+      },{merge:true});
+      return combinado;
+    });
     return mapa;
   };
 
