@@ -1032,6 +1032,21 @@
             </div>
 
             <div class="admin-panel" style="margin-top:14px">
+              <h3>Conversões de Grades TXT</h3>
+              <p class="muted tiny">Cadastre uma descrição e seu código TXT uma única vez. As conversões ficam no Firebase e são compartilhadas entre os computadores.</p>
+              <div class="modal-grid" style="max-width:760px">
+                <div><label class="muted">Descrição / valor no cadastro</label><input id="convTxtDescricao" placeholder="Ex.: Masculino, Preto, PIONEIRA"></div>
+                <div><label class="muted">Código para o TXT</label><input id="convTxtCodigo" placeholder="Ex.: M, PRE, 11"></div>
+              </div>
+              <div class="row" style="margin-top:10px;flex-wrap:wrap">
+                <button class="btn primary" id="btnSalvarConversaoTxt" onclick="adminSalvarConversaoTxt()">Salvar conversão</button>
+                <button class="btn" onclick="adminLimparConversaoTxtForm()">Limpar</button>
+                <button class="btn" onclick="adminCarregarConversoesTxt()">Atualizar lista</button>
+              </div>
+              <div id="adminListaConversoesTxt" class="audit-list" style="margin-top:12px"><div class="muted">Carregando conversões...</div></div>
+            </div>
+
+            <div class="admin-panel" style="margin-top:14px">
               <h3>Manutenção local</h3>
               <div style="max-width:520px">
                 <label class="muted">Email de referência</label>
@@ -2635,6 +2650,66 @@ async function salvarPermissoesUsuario(uid){
 }
 window.salvarPermissoesUsuario = salvarPermissoesUsuario;
 
+let adminConversaoTxtEmEdicao = "";
+
+function adminLimparConversaoTxtForm(){
+  adminConversaoTxtEmEdicao = "";
+  const d=document.getElementById("convTxtDescricao"), c=document.getElementById("convTxtCodigo");
+  if(d) d.value=""; if(c) c.value="";
+  const b=document.getElementById("btnSalvarConversaoTxt"); if(b) b.textContent="Salvar conversão";
+}
+window.adminLimparConversaoTxtForm=adminLimparConversaoTxtForm;
+
+async function adminCarregarConversoesTxt(){
+  const box=document.getElementById("adminListaConversoesTxt");
+  if(!box) return;
+  box.innerHTML='<div class="muted">Carregando...</div>';
+  try{
+    const mapa=await carregarConversoesTxtCompartilhadas(true);
+    const entradas=Object.entries(mapa).filter(([k,v])=>k && v && !conversoesTxtObrigatorias[k]).sort((a,b)=>a[0].localeCompare(b[0]));
+    box.innerHTML=entradas.length ? `<div class="perm-table-wrap"><table class="perm-table"><thead><tr><th>Descrição cadastrada</th><th>Código TXT</th><th>Ações</th></tr></thead><tbody>${entradas.map(([k,v])=>`<tr><td>${escapeHtml(k)}</td><td><strong>${escapeHtml(v)}</strong></td><td><button class="btn tiny-btn" onclick="adminEditarConversaoTxt('${encodeURIComponent(k)}')">Editar</button> <button class="btn warn tiny-btn" onclick="adminExcluirConversaoTxt('${encodeURIComponent(k)}')">Excluir</button></td></tr>`).join("")}</tbody></table></div>` : '<div class="muted">Nenhuma conversão personalizada cadastrada.</div>';
+  }catch(e){console.error(e);box.innerHTML='<div class="muted">Não foi possível carregar as conversões. Verifique as regras do Firebase.</div>';}
+}
+window.adminCarregarConversoesTxt=adminCarregarConversoesTxt;
+
+window.adminEditarConversaoTxt=function(encoded){
+  const k=decodeURIComponent(encoded), v=conversoesTxtCentralCache[k];
+  document.getElementById("convTxtDescricao").value=k;
+  document.getElementById("convTxtCodigo").value=v||"";
+  adminConversaoTxtEmEdicao=k;
+  document.getElementById("btnSalvarConversaoTxt").textContent="Atualizar conversão";
+};
+
+async function adminSalvarConversaoTxt(){
+  if(perfilUsuarioAtual?.perfil!=="administrador"){toast("Somente o administrador pode cadastrar conversões.",false);return;}
+  const descricao=document.getElementById("convTxtDescricao").value.trim();
+  const codigo=document.getElementById("convTxtCodigo").value.trim();
+  const chave=chaveConversaoTxt(descricao);
+  if(!chave||!codigo){toast("Informe a descrição e o código TXT.",false);return;}
+  if(conversoesTxtObrigatorias[chave]){toast("Essa conversão é estrutural e não pode ser alterada aqui.",false);return;}
+  const codigoDuplicado=Object.entries(conversoesTxtCentralCache).some(([k,v])=>k!==chave && k!==adminConversaoTxtEmEdicao && String(v).trim().toUpperCase()===codigo.toUpperCase());
+  if(codigoDuplicado){toast("Esse código TXT já está vinculado a outra descrição. Use um código único para evitar ambiguidades na conferência.",false);return;}
+  try{
+    if(adminConversaoTxtEmEdicao && adminConversaoTxtEmEdicao!==chave){await window.firebaseExcluirConversaoTxt(adminConversaoTxtEmEdicao);}
+    await salvarConversaoTxtCentral(descricao,codigo);
+    conversoesTxtCarregado=false;
+    await carregarConversoesTxtCompartilhadas(true);
+    adminLimparConversaoTxtForm();
+    await adminCarregarConversoesTxt();
+    toast("Conversão salva no Firebase e compartilhada com os computadores.");
+  }catch(e){console.error(e);toast("Não foi possível salvar. Confira as regras do Firebase.",false);}
+}
+window.adminSalvarConversaoTxt=adminSalvarConversaoTxt;
+
+async function adminExcluirConversaoTxt(encoded){
+  if(perfilUsuarioAtual?.perfil!=="administrador"){toast("Somente o administrador pode excluir conversões.",false);return;}
+  const k=decodeURIComponent(encoded);
+  if(!confirm(`Excluir a conversão ${k}?`)) return;
+  try{await window.firebaseExcluirConversaoTxt(k);delete conversoesTxtCentralCache[k];LSJ("zero_map",conversoesTxtCentralCache);await adminCarregarConversoesTxt();toast("Conversão excluída do cadastro compartilhado.");}
+  catch(e){console.error(e);toast("Não foi possível excluir a conversão.",false);}
+}
+window.adminExcluirConversaoTxt=adminExcluirConversaoTxt;
+
 async function carregarAdmin(){
   if(!window.firebaseCarregarAdmin) return;
 
@@ -2667,6 +2742,7 @@ async function carregarAdmin(){
       : `<div class="muted">Nenhum usuário encontrado.</div>`;
 
     renderizarPermissoesUsuarios(dados.usuarios);
+    adminCarregarConversoesTxt();
 
     ajustes.sort((a,b)=>String(b.registradoEm||"").localeCompare(String(a.registradoEm||"")));
 
@@ -2881,20 +2957,50 @@ async function cpCarregarProdutos(forcar=false){
   return cpProdutosCache;
 }
 
+function cpNormalizarGradeComparacao(valor, campo){
+  const original = cpNorm(valor);
+
+  // Converte o código TXT de volta para a descrição do cadastro mestre.
+  // A tabela é universal: não depende de Grade 1, 2 ou 3.
+  const mapa = conversoesTxtCentralCache || {};
+  const codigoInformado = String(valor ?? "").trim().toUpperCase();
+  const correspondencias = Object.entries(mapa).filter(([descricao,codigo]) =>
+    String(codigo ?? "").trim().toUpperCase() === codigoInformado
+  );
+  if(correspondencias.length === 1) return cpNorm(correspondencias[0][0]);
+
+  // Compatibilidade com equivalências específicas já utilizadas.
+  const equivalencias = {
+    grade1: {
+      "AMN": "AMARELO NEON",
+      "AMARELO NEON": "AMARELO NEON"
+    },
+    grade3: {
+      "11": "PIONEIRA",
+      "PIONEIRA": "PIONEIRA"
+    }
+  };
+
+  if(equivalencias[campo]?.[original]){
+    return cpNorm(equivalencias[campo][original]);
+  }
+
+  return cpNorm(converterGradeTxt(valor));
+}
+
 function cpLocalizarProdutoPedido(item, produtos){
   const codigo = cpNorm(item.codigo);
-  const normalizarGrade = valor => cpNorm(converterGradeTxt(valor));
-  const g1 = normalizarGrade(item.grade1);
-  const g2 = normalizarGrade(item.grade2);
-  const g3 = normalizarGrade(item.grade3);
+  const g1 = cpNormalizarGradeComparacao(item.grade1, "grade1");
+  const g2 = cpNormalizarGradeComparacao(item.grade2, "grade2");
+  const g3 = cpNormalizarGradeComparacao(item.grade3, "grade3");
 
-  // Compara as grades do pedido e do cadastro usando a mesma conversão TXT.
-  // Não usa uma busca parcial por código/grade, que poderia escolher outra variante.
+  // Compara código e as três grades após resolver os códigos abreviados
+  // da requisição para os valores completos do cadastro mestre.
   return produtos.find(produto=>
     cpNorm(produto.codigo) === codigo
-    && normalizarGrade(produto.grade1) === g1
-    && normalizarGrade(produto.grade2) === g2
-    && normalizarGrade(produto.grade3) === g3
+    && cpNormalizarGradeComparacao(produto.grade1, "grade1") === g1
+    && cpNormalizarGradeComparacao(produto.grade2, "grade2") === g2
+    && cpNormalizarGradeComparacao(produto.grade3, "grade3") === g3
   ) || null;
 }
 
@@ -5112,6 +5218,17 @@ montarCalendario();
       return atual;
     });
     return mapa;
+  };
+
+  window.firebaseExcluirConversaoTxt = async (chave) => {
+    const referencia = doc(db,"produtos",CONVERSOES_TXT_DOC_ID);
+    return await runTransaction(db,async transacao=>{
+      const snapshot=await transacao.get(referencia);
+      const mapa=snapshot.exists() && snapshot.data().mapa ? {...snapshot.data().mapa} : {};
+      delete mapa[String(chave)];
+      transacao.set(referencia,{tipoDocumento:"configuracao_conversoes_txt",oculto:true,mapa,atualizadoEm:serverTimestamp(),atualizadoPor:auth.currentUser ? auth.currentUser.uid : null},{merge:true});
+      return mapa;
+    });
   };
 
   window.firebaseMesclarConversoesTxt = async (novas) => {
