@@ -2957,50 +2957,27 @@ async function cpCarregarProdutos(forcar=false){
   return cpProdutosCache;
 }
 
-function cpNormalizarGradeComparacao(valor, campo){
-  const original = cpNorm(valor);
-
-  // Converte o código TXT de volta para a descrição do cadastro mestre.
-  // A tabela é universal: não depende de Grade 1, 2 ou 3.
-  const mapa = conversoesTxtCentralCache || {};
-  const codigoInformado = String(valor ?? "").trim().toUpperCase();
-  const correspondencias = Object.entries(mapa).filter(([descricao,codigo]) =>
-    String(codigo ?? "").trim().toUpperCase() === codigoInformado
-  );
-  if(correspondencias.length === 1) return cpNorm(correspondencias[0][0]);
-
-  // Compatibilidade com equivalências específicas já utilizadas.
-  const equivalencias = {
-    grade1: {
-      "AMN": "AMARELO NEON",
-      "AMARELO NEON": "AMARELO NEON"
-    },
-    grade3: {
-      "11": "PIONEIRA",
-      "PIONEIRA": "PIONEIRA"
-    }
-  };
-
-  if(equivalencias[campo]?.[original]){
-    return cpNorm(equivalencias[campo][original]);
-  }
-
+function cpNormalizarGradeComparacao(valor){
+  // Compara os dois lados no mesmo padrão: código TXT.
+  // Ex.: cadastro "Masculino" e pedido "M" precisam resultar ambos em "M".
+  // Não fazemos a conversão inversa (código -> descrição), pois isso fazia
+  // um lado virar "MASCULINO" e o outro continuar "M", impedindo o vínculo.
   return cpNorm(converterGradeTxt(valor));
 }
 
 function cpLocalizarProdutoPedido(item, produtos){
   const codigo = cpNorm(item.codigo);
-  const g1 = cpNormalizarGradeComparacao(item.grade1, "grade1");
-  const g2 = cpNormalizarGradeComparacao(item.grade2, "grade2");
-  const g3 = cpNormalizarGradeComparacao(item.grade3, "grade3");
+  const g1 = cpNormalizarGradeComparacao(item.grade1);
+  const g2 = cpNormalizarGradeComparacao(item.grade2);
+  const g3 = cpNormalizarGradeComparacao(item.grade3);
 
   // Compara código e as três grades após resolver os códigos abreviados
   // da requisição para os valores completos do cadastro mestre.
   return produtos.find(produto=>
     cpNorm(produto.codigo) === codigo
-    && cpNormalizarGradeComparacao(produto.grade1, "grade1") === g1
-    && cpNormalizarGradeComparacao(produto.grade2, "grade2") === g2
-    && cpNormalizarGradeComparacao(produto.grade3, "grade3") === g3
+    && cpNormalizarGradeComparacao(produto.grade1) === g1
+    && cpNormalizarGradeComparacao(produto.grade2) === g2
+    && cpNormalizarGradeComparacao(produto.grade3) === g3
   ) || null;
 }
 
